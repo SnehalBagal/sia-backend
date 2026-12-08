@@ -17,7 +17,7 @@ BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 TOKEN_FILE = os.path.join(BASE_DIR, "google_token.json")
 
-FOLDER_ID = "1weqrhv1EE6utfvk2xQ6Ca_t7w9gF1T-F"
+FOLDER_ID = os.getenv("GOOGLE_DRIVE_FOLDER_ID")
 
 REDIRECT_URI = os.getenv("GOOGLE_REDIRECT_URI")
 
@@ -26,16 +26,18 @@ _pending_code_verifier = None
 
 
 def create_oauth_flow(state=None):
+    print("GOOGLE OAUTH CLIENT ID:", repr(os.getenv("GOOGLE_OAUTH_CLIENT_ID")))
 
     client_config = {
         "web": {
-            "client_id": os.getenv("GOOGLE_CLIENT_ID"),
-            "client_secret": os.getenv("GOOGLE_CLIENT_SECRET"),
+            "client_id": os.getenv("GOOGLE_OAUTH_CLIENT_ID"),
+            "client_secret": os.getenv("GOOGLE_OAUTH_CLIENT_SECRET"),
             "auth_uri": "https://accounts.google.com/o/oauth2/auth",
             "token_uri": "https://oauth2.googleapis.com/token",
             "redirect_uris": [REDIRECT_URI]
         }
     }
+    
 
     return Flow.from_client_config(
         client_config,
