@@ -1,7 +1,12 @@
 
 import os
+from dotenv import load_dotenv
 
-from sqlalchemy import create_engine
+load_dotenv()
+
+from sqlalchemy import create_engine, text
+
+
 from sqlalchemy.orm import sessionmaker, declarative_base
 
 DATABASE_URL = os.getenv("DATABASE_URL")
@@ -31,14 +36,12 @@ if not DATABASE_URL:
         f"@{MYSQLHOST}:{MYSQLPORT}/{MYSQLDATABASE}"
     )
 
+
 if DATABASE_URL.startswith("postgresql"):
     engine = create_engine(
         DATABASE_URL,
         pool_pre_ping=True,
         pool_recycle=280,
-        connect_args={
-            "options": "-csearch_path=defaultdb,public"
-        }
     )
 else:
     engine = create_engine(
@@ -46,6 +49,21 @@ else:
         pool_pre_ping=True,
         pool_recycle=280,
     )
+
+# Safety protection for local development
+if os.getenv("SIA_ENV") == "development":
+    with engine.connect() as conn:
+        db_name = conn.execute(
+            text("SELECT current_database()")
+        ).scalar()
+
+        if db_name != "sia_dev":
+            raise RuntimeError(
+                f"SAFETY ERROR: Expected sia_dev, connected to {db_name}"
+            )
+
+    print("DEVELOPMENT DATABASE VERIFIED:", db_name)
+
 
 SessionLocal = sessionmaker(
     autocommit=False,

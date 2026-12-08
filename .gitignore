@@ -29,3 +29,17 @@ uploads/
 # OS
 .DS_Store
 Thumbs.db
+
+sia-drive-credentials.json
+
+# Google credentials and secrets
+google_token.json
+.env
+
+# Python temporary files
+__pycache__/
+*.pyc
+
+# Virtual environments
+venv/
+.venv/

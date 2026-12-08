@@ -57,3 +57,11 @@ typing_extensions==4.15.0
 uvicorn==0.47.0
 Werkzeug==3.1.8
 psycopg[binary]
+google-api-python-client
+google-auth
+google-auth-oauthlib
+requests
+
+
+
+

@@ -1,0 +1,1288 @@
+from fastapi import FastAPI, Depends, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
+
+from sqlalchemy.orm import Session
+from sqlalchemy import Column, Integer, String, Text, DateTime, func
+
+from datetime import datetime, date
+from zoneinfo import ZoneInfo
+
+from app.database.db import SessionLocal, engine, Base
+
+from app.models.employee import Employee
+from app.models.project import Project
+from app.models.task import Task
+from app.models.attendance import Attendance
+from app.models.task_comment import TaskComment
+from app.models.event import Event
+from app.models.event_seen import EventSeen
+from app.models.expense import Expense
+from app.models.project_handover import ProjectHandover
+from app.models.project_report import ProjectReport
+
+from app.security import hash_password, verify_password
+
+from app.auth import (
+    create_access_token,
+    get_current_user,
+    admin_required
+)
+
+from app.schemas.employee import EmployeeCreate
+from app.schemas.auth import ProjectCreate
+from app.schemas.task import TaskCreate
+from app.schemas.notification import NotificationCreate
+from app.schemas.expense import ExpenseCreate
+from app.schemas.project_handover import ProjectHandoverCreate
+from app.schemas.login import LoginRequest
+
+app = FastAPI()
+Base.metadata.create_all(bind=engine)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[
+        "https://sia.kpaindia.co.in",
+        "https://sia-frontend-lemon.vercel.app",
+        "https://sia-frontend.vercel.app",
+        "https://sia-frontend-git-main-snehalbagals-projects.vercel.app",
+        "http://localhost:5173",
+    ],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+def get_db():
+
+    db = SessionLocal()
+
+    try:
+        yield db
+
+    finally:
+        db.close()
+
+
+@app.get("/")
+def home():
+    return {"message": "SIA Running"}
+
+@app.post("/login")
+def login(
+    data: LoginRequest,
+    db: Session = Depends(get_db)
+):
+
+    employee = db.query(Employee).filter(
+        Employee.username == data.username
+    ).first()
+
+    # Username does not exist
+    if not employee:
+        raise HTTPException(
+            status_code=401,
+            detail="Invalid username or password"
+        )
+
+    # Password is incorrect
+    if not verify_password(data.password, employee.password):
+        raise HTTPException(
+            status_code=401,
+            detail="Invalid username or password"
+        )
+
+    # Create JWT only after username AND password are correct
+    token = create_access_token({
+        "sub": employee.username,
+        "role": employee.role
+    })
+
+    return {
+        "message": "Login Successful",
+        "access_token": token,
+        "token_type": "bearer",
+        "user": employee.username,
+        "role": employee.role
+    }
+
+@app.post("/create-project")
+def create_project(
+    data: ProjectCreate,
+    current_user: dict = Depends(admin_required),
+    db: Session = Depends(get_db)
+):
+
+    project = Project(
+        project_name=data.project_name,
+        description=data.description,
+        created_by=data.created_by,
+        assignee=data.assignee,
+        reporter=data.reporter,
+        start_date=data.start_date,
+        due_date=data.due_date,
+        status=data.status,
+        priority=data.priority,
+        )
+
+    db.add(project)
+
+    db.commit()
+
+    db.refresh(project)
+
+    return {
+        "message": "Project Created Successfully",
+        "project": project.project_name
+    }
+
+@app.post("/create-task")
+def create_task(
+    data: TaskCreate,
+    current_user: dict = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+
+    task = Task(
+        title=data.title,
+        description=data.description,
+        assigned_to=data.assigned_to,
+        assigned_by=current_user["username"],
+        priority=data.priority,
+        due_date=data.due_date
+    )
+
+    db.add(task)
+
+    db.commit()
+
+    db.refresh(task)
+
+    return {
+        "message": "Task Created Successfully",
+        "task": task.title,
+        "assigned_by": current_user["username"]
+    }
+
+@app.get("/employee-tasks/{username}")
+def employee_tasks(
+    username: str,
+    db: Session = Depends(get_db)
+):
+
+    tasks = db.query(Task).filter(
+        Task.assigned_to == username
+    ).all()
+
+    return tasks
+
+
+@app.put("/update-task-status/{task_id}")
+def update_task_status(
+    task_id: int,
+    status: str,
+    db: Session = Depends(get_db)
+):
+
+    task = db.query(Task).filter(Task.id == task_id).first()
+
+    if not task:
+        return {"message": "Task not found"}
+
+    task.status = status
+
+    db.commit()
+
+    return {
+        "message": "Task status updated",
+        "new_status": status
+    }
+
+@app.get("/tasks")
+def get_tasks(
+    db: Session = Depends(get_db)
+):
+
+    tasks = db.query(Task).all()
+
+    return tasks	
+
+@app.get("/kanban-board")
+def kanban_board(
+    db: Session = Depends(get_db)
+):
+
+    pending = db.query(Task).filter(
+        Task.status == "Pending"
+    ).all()
+
+    in_progress = db.query(Task).filter(
+        Task.status == "In Progress"
+    ).all()
+
+    testing = db.query(Task).filter(
+        Task.status == "Testing"
+    ).all()
+
+    completed = db.query(Task).filter(
+        Task.status == "Completed"
+    ).all()
+
+    return {
+        "Pending": pending,
+        "In Progress": in_progress,
+        "Testing": testing,
+        "Completed": completed
+    }
+
+
+@app.get("/dashboard")
+def dashboard(
+    current_user: dict = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    result = {
+        "total_tasks": db.query(Task).count(),
+        "pending_tasks": db.query(Task)
+            .filter(Task.status == "Pending")
+            .count(),
+        "completed_tasks": db.query(Task)
+            .filter(Task.status == "Completed")
+            .count()
+    }
+
+    if current_user["role"].lower() == "admin":
+        result.update({
+            "total_employees": db.query(Employee).count(),
+            "active_employees": db.query(Employee)
+                .filter(Employee.status == "Active")
+                .count(),
+            "inactive_employees": db.query(Employee)
+                .filter(Employee.status == "Inactive")
+                .count(),
+            "total_projects": db.query(Project).count()
+        })
+
+    return result
+
+
+@app.post("/create-first-admin")
+def create_first_admin(
+    db: Session = Depends(get_db)
+):
+
+    admin = db.query(Employee).filter(
+        Employee.username == "admin5"
+    ).first()
+
+    if admin:
+        admin.role = "admin"
+        admin.status = "Active"
+        admin.password = hash_password("admin123")
+        admin.email = "admin@kpaindia.co.in"
+        admin.department = "Management"
+        admin.designation = "Administrator"
+
+        if not admin.joining_date:
+            admin.joining_date = date.today()
+
+        db.commit()
+
+        return {
+            "message": "Existing admin fixed",
+            "username": "admin5"
+        }
+
+    admin = Employee(
+        full_name="Admin",
+        username="admin5",
+        password=hash_password("admin123"),
+        email="admin@kpaindia.co.in",
+        role="admin",
+        department="Management",
+        designation="Administrator",
+        joining_date=date.today(),
+        status="Active"
+    )
+
+    db.add(admin)
+    db.commit()
+    db.refresh(admin)
+
+    return {
+        "message": "Admin created",
+        "username": admin.username
+    }
+
+
+@app.post("/login-time/{username}")
+def login_time(
+    username: str,
+    db: Session = Depends(get_db)
+):
+    india_time = datetime.now(
+        ZoneInfo("Asia/Kolkata")
+    ).replace(tzinfo=None)
+
+    today = india_time.date()
+
+    existing = db.query(Attendance).filter(
+        Attendance.username == username,
+        Attendance.work_date == today,
+        Attendance.logout_time == None
+    ).first()
+
+    if existing:
+        return {
+            "message": "Already logged in today",
+            "login_time": existing.login_time
+        }
+
+    attendance = Attendance(
+        username=username,
+        login_time=india_time,
+        work_date=today
+    )
+
+    db.add(attendance)
+    db.commit()
+    db.refresh(attendance)
+
+    return {
+        "message": "Login time recorded",
+        "username": attendance.username,
+        "login_time": attendance.login_time,
+        "work_date": attendance.work_date
+    }
+
+@app.put("/logout-time/{username}")
+def logout_time(
+    username: str,
+    db: Session = Depends(get_db)
+):
+    attendance = db.query(Attendance).filter(
+        Attendance.username == username,
+        Attendance.logout_time == None
+    ).order_by(
+        Attendance.id.desc()
+    ).first()
+
+    if not attendance:
+        return {"message": "No active login found"}
+
+    india_time = datetime.now(
+        ZoneInfo("Asia/Kolkata")
+    ).replace(tzinfo=None)
+
+    attendance.logout_time = india_time
+
+    if attendance.login_time and attendance.logout_time:
+        diff = attendance.logout_time - attendance.login_time
+
+        attendance.total_hours = round(
+            diff.total_seconds() / 3600,
+            2
+        )
+
+    db.commit()
+
+    return {
+        "message": "Logout time recorded"
+    }
+
+
+@app.get("/attendance")
+def get_attendance_old(
+    username: str,
+    db: Session = Depends(get_db)
+):
+    employee = db.query(Employee).filter(Employee.username == username).first()
+
+    if not employee:
+        return []
+
+    if employee.role.lower() == "admin":
+        return db.query(Attendance).all()
+
+    return db.query(Attendance).filter(
+        Attendance.username == username
+    ).all()
+
+
+@app.put("/attendance-work/{attendance_id}")
+def update_attendance_work(
+    attendance_id: int,
+    work_report: str,
+    current_user: dict = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+
+    attendance = db.query(Attendance).filter(
+        Attendance.id == attendance_id
+    ).first()
+
+    if not attendance:
+        raise HTTPException(
+            status_code=404,
+            detail="Attendance record not found"
+        )
+
+    attendance.work_report = work_report
+
+    db.commit()
+    db.refresh(attendance)
+
+    return {
+        "message": "Daily work updated successfully",
+        "work_report": attendance.work_report
+    }    
+
+
+@app.get("/attendance/{username}")
+def get_attendance(
+    username: str,
+    db: Session = Depends(get_db)
+):
+    employee = db.query(Employee).filter(Employee.username == username).first()
+
+    if not employee:
+        return []
+
+    if employee.role.lower() == "admin":
+        return db.query(Attendance).all()
+
+    return db.query(Attendance).filter(
+        Attendance.username == username
+    ).all()
+
+
+@app.delete("/attendance/{attendance_id}")
+def delete_attendance(
+    attendance_id: int,
+    current_user: dict = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    if current_user["role"].lower() != "admin":
+        raise HTTPException(
+            status_code=403,
+            detail="Only admin can delete attendance."
+        )
+
+    attendance = db.query(Attendance).filter(
+        Attendance.id == attendance_id
+    ).first()
+
+    if not attendance:
+        return {"message": "Attendance record not found"}
+
+    db.delete(attendance)
+    db.commit()
+
+    return {"message": "Attendance deleted successfully"}
+
+
+@app.post("/employees")
+def create_employee_new(
+    data: EmployeeCreate,
+    db: Session = Depends(get_db)
+):
+
+    employee = Employee(
+        full_name=data.full_name,
+        username=data.username,
+        password=hash_password(data.password),
+        email=data.email,
+        role=data.role,
+        department=data.department,
+        designation=data.designation,
+        joining_date=data.joining_date,
+        leaving_date=data.leaving_date,
+        status="Active"
+    )
+
+    db.add(employee)
+    db.commit()
+    db.refresh(employee)
+
+    return {
+        "message": "Employee created successfully",
+        "employee_id": employee.id
+    }   
+
+@app.put("/employees/{employee_id}")
+def update_employee(
+    employee_id: int,
+    data: EmployeeCreate,
+    db: Session = Depends(get_db)
+):
+
+    employee = db.query(Employee).filter(
+        Employee.id == employee_id
+    ).first()
+
+    if not employee:
+        return {"message": "Employee not found"}
+
+    employee.full_name = data.full_name
+    employee.username = data.username
+    employee.email = data.email
+    employee.role = data.role
+    employee.department = data.department
+    employee.designation = data.designation
+    employee.leaving_date = data.leaving_date
+
+    if hasattr(data, "joining_date"):
+        employee.joining_date = data.joining_date
+
+    if data.password and data.password != "nochange":
+        employee.password = hash_password(data.password)
+
+    db.commit()
+    db.refresh(employee)
+
+    return {
+        "message": "Employee updated successfully"
+    }   
+
+
+@app.get("/employees")
+def get_employees(
+    current_user: dict = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    employees = db.query(Employee).all()
+
+    return [
+        {
+            "id": employee.id,
+            "full_name": employee.full_name,
+            "username": employee.username,
+            "role": employee.role,
+            "department": employee.department,
+            "designation": employee.designation,
+            "status": employee.status
+        }
+        for employee in employees
+    ]
+
+
+
+@app.put("/employees/{employee_id}/inactive")
+def make_employee_inactive(
+    employee_id: int,
+    db: Session = Depends(get_db)
+):
+
+    employee = db.query(Employee).filter(
+        Employee.id == employee_id
+    ).first()
+
+    if not employee:
+        return {"message": "Employee not found"}
+
+    employee.status = "Inactive"
+
+    db.commit()
+
+    return {
+        "message": "Employee marked inactive"
+    }
+
+@app.put("/employees/{employee_id}/active")
+def make_employee_active(
+    employee_id: int,
+    db: Session = Depends(get_db)
+):
+
+    employee = db.query(Employee).filter(
+        Employee.id == employee_id
+    ).first()
+
+    if not employee:
+        return {"message": "Employee not found"}
+
+    employee.status = "Active"
+
+    db.commit()
+
+    return {
+        "message": "Employee marked active"
+    }
+
+
+@app.delete("/employees/{employee_id}")
+def delete_employee(
+    employee_id: int,
+    db: Session = Depends(get_db)
+):
+
+    employee = db.query(Employee).filter(
+        Employee.id == employee_id
+    ).first()
+
+    if not employee:
+        return {"message": "Employee not found"}
+
+    db.delete(employee)
+    db.commit()
+
+    return {
+        "message": "Employee deleted"
+    }   
+
+@app.get("/projects")
+def get_projects(
+    db: Session = Depends(get_db)
+):
+    return db.query(Project).all() 
+
+
+class Notification(Base):
+    __tablename__ = "notifications"
+
+    id = Column(Integer, primary_key=True, index=True)
+    username = Column(String(100))
+    sender_name = Column(String(100))
+    message = Column(Text)
+    type = Column(String(100))
+    is_read = Column(Integer, default=0)
+    created_at = Column(
+        DateTime,
+        default=lambda: datetime.now(ZoneInfo("Asia/Kolkata")).replace(tzinfo=None)
+    )
+
+@app.put("/projects/{project_id}")
+def update_project(
+    project_id: int,
+    data: ProjectCreate,
+    current_user: dict = Depends(admin_required),
+    db: Session = Depends(get_db)
+):
+    project = db.query(Project).filter(
+        Project.id == project_id
+    ).first()
+
+    if not project:
+        raise HTTPException(
+            status_code=404,
+            detail="Project not found"
+        )
+
+    project.project_name = data.project_name
+    project.description = data.description
+    project.assignee = data.assignee
+    project.reporter = data.reporter
+    project.start_date = data.start_date
+    project.due_date = data.due_date
+    project.status = data.status
+    project.priority = data.priority
+
+    db.commit()
+    db.refresh(project)
+
+    return {
+        "message": "Project updated successfully",
+        "project": project.project_name
+    }    
+
+
+
+
+@app.post("/notifications")
+def create_notification(
+    data: NotificationCreate,
+    db: Session = Depends(get_db)
+):
+    # Send to all ACTIVE employees
+    if data.to_user == "ALL":
+
+        active_employees = db.query(Employee).filter(
+            Employee.status == "Active"
+        ).all()
+
+        if not active_employees:
+            raise HTTPException(
+                status_code=404,
+                detail="No active employees found"
+            )
+
+        notifications = []
+
+        for employee in active_employees:
+            notification = Notification(
+                username=employee.username,
+                sender_name=data.sender_name,
+                message=data.message,
+                type="Notification"
+            )
+
+            notifications.append(notification)
+
+        db.add_all(notifications)
+        db.commit()
+
+        return {
+            "message": "Notification sent to all active employees",
+            "count": len(notifications)
+        }
+
+    # Send to one employee
+    notification = Notification(
+        username=data.to_user,
+        sender_name=data.sender_name,
+        message=data.message,
+        type="Notification"
+    )
+
+    db.add(notification)
+    db.commit()
+    db.refresh(notification)
+
+    return {
+        "message": "Notification sent"
+    }
+
+
+@app.get("/notifications/{username}")
+def get_notifications(
+    username: str,
+    db: Session = Depends(get_db)
+):
+    return db.query(Notification).filter(
+        Notification.username == username
+    ).all()
+
+
+
+
+
+
+@app.delete("/notifications/{notification_id}")
+def delete_notification(
+    notification_id: int,
+    db: Session = Depends(get_db)
+):
+    notification = (
+        db.query(Notification)
+        .filter(Notification.id == notification_id)
+        .first()
+    )
+
+    if not notification:
+        raise HTTPException(
+            status_code=404,
+            detail="Notification not found"
+        )
+
+    db.delete(notification)
+    db.commit()
+
+    return {
+        "message": "Notification deleted successfully"
+    }
+
+@app.post("/add-comment")
+def add_comment(
+    data: dict,
+    db: Session = Depends(get_db)
+):
+    comment = TaskComment(
+        task_id=data.get("task_id"),
+        comment=data.get("comment"),
+        comment_by=data.get("comment_by") or data.get("username")
+    )
+
+    db.add(comment)
+    db.commit()
+    db.refresh(comment)
+
+    return {
+        "message": "Comment added"
+    }
+
+
+@app.get("/task-comments/{task_id}")
+def get_task_comments(
+    task_id: int,
+    db: Session = Depends(get_db)
+):
+
+    comments = db.query(TaskComment).filter(
+        TaskComment.task_id == task_id
+    ).all()
+
+    return comments
+
+@app.get("/all-employees")
+def get_all_employees(
+    db: Session = Depends(get_db)
+):
+    return db.query(Employee).all()      
+
+class LeaveRequest(Base):
+    __tablename__ = "leave_requests"
+
+    id = Column(Integer, primary_key=True, index=True)
+    username = Column(String(100))
+    leave_type = Column(String(100))
+    start_date = Column(String(50))
+    end_date = Column(String(50))
+    reason = Column(Text)
+    status = Column(String(50), default="Pending")
+    applied_at = Column(DateTime, default=datetime.now)
+
+    
+
+
+@app.post("/apply-leave")
+def apply_leave(
+    data: dict,
+    db: Session = Depends(get_db)
+):
+    leave = LeaveRequest(
+        username=data.get("username"),
+        leave_type=data.get("leave_type"),
+        start_date=data.get("start_date"),
+        end_date=data.get("end_date"),
+        reason=data.get("reason"),
+        status="Pending"
+    )
+
+    db.add(leave)
+    db.commit()
+    db.refresh(leave)
+
+    return {"message": "Leave applied successfully"}
+
+
+@app.get("/leaves/{username}")
+def get_leaves(
+    username: str,
+    db: Session = Depends(get_db)
+):
+    employee = db.query(Employee).filter(Employee.username == username).first()
+
+    if not employee:
+        return []
+
+    if employee.role.lower() == "admin":
+        return db.query(LeaveRequest).all()
+
+    return db.query(LeaveRequest).filter(
+        LeaveRequest.username == username
+    ).all()   
+
+@app.put("/leave/{leave_id}/status")
+def update_leave_status(
+    leave_id: int,
+    data: dict,
+    db: Session = Depends(get_db)
+):
+    leave = db.query(LeaveRequest).filter(
+        LeaveRequest.id == leave_id
+    ).first()
+
+    if not leave:
+        return {"message": "Leave not found"}
+
+    leave.status = data.get("status")
+
+    db.commit()
+
+    return {"message": "Leave status updated"}      
+
+@app.delete("/tasks/{task_id}")
+def delete_task(
+    task_id: int,
+    db: Session = Depends(get_db)
+):
+    task = db.query(Task).filter(
+        Task.id == task_id
+    ).first()
+
+    if not task:
+        return {"message": "Task not found"}
+
+    db.delete(task)
+    db.commit()
+
+    return {"message": "Task deleted"}   
+
+@app.delete("/projects/{project_id}")
+def delete_project(
+    project_id: int,
+    db: Session = Depends(get_db)
+):
+    project = db.query(Project).filter(
+        Project.id == project_id
+    ).first()
+
+    if not project:
+        return {"message": "Project not found"}
+
+    db.delete(project)
+    db.commit()
+
+    return {"message": "Project deleted"}    
+
+
+@app.get("/notifications/{username}/unread-count")
+def unread_notification_count(
+    username: str,
+    db: Session = Depends(get_db)
+):
+    count = db.query(Notification).filter(
+        Notification.username == username,
+        Notification.is_read == 0
+    ).count()
+
+    return {"count": count}
+
+@app.put("/notifications/{username}/mark-read")
+def mark_notifications_read(
+    username: str,
+    db: Session = Depends(get_db)
+):
+    notifications = db.query(Notification).filter(
+        Notification.username == username,
+        Notification.is_read == 0
+    ).all()
+
+    for notification in notifications:
+        notification.is_read = 1
+
+    db.commit()
+
+    return {"message": "Notifications marked as read"}       
+
+
+@app.post("/events")
+def create_event(
+    data: dict,
+    db: Session = Depends(get_db)
+):
+    event = Event(
+        title=data.get("title"),
+        event_date=data.get("event_date"),
+        event_type=data.get("event_type"),
+        description=data.get("description"),
+        created_by=data.get("created_by")
+    )
+
+    db.add(event)
+    db.commit()
+
+    return {"message": "Event created"}
+
+@app.get("/today-events")
+def today_events(db: Session = Depends(get_db)):
+    today = datetime.now().date()
+
+    return db.query(Event).filter(
+        Event.event_date == today
+    ).all()       
+
+@app.get("/events")
+def get_events(
+    db: Session = Depends(get_db)
+):
+    return db.query(Event).all()
+
+@app.delete("/events/{event_id}")
+def delete_event(
+    event_id: int,
+    db: Session = Depends(get_db)
+):
+    event = db.query(Event).filter(Event.id == event_id).first()
+
+    if not event:
+        return {"message": "Event not found"}
+
+    db.delete(event)
+    db.commit()
+
+    return {"message": "Event deleted"}       
+
+@app.get("/popup-events/{username}")
+def popup_events(
+    username: str,
+    db: Session = Depends(get_db)
+):
+
+    today = datetime.now().date()
+
+    today_events = db.query(Event).filter(
+        Event.event_date == today
+    ).all()
+
+    unseen_events = []
+
+    for event in today_events:
+
+        seen = db.query(EventSeen).filter(
+            EventSeen.event_id == event.id,
+            EventSeen.username == username
+        ).first()
+
+        if not seen:
+            unseen_events.append(event)
+
+    return unseen_events
+
+@app.post("/events/{event_id}/seen/{username}")
+def mark_event_seen(
+    event_id: int,
+    username: str,
+    db: Session = Depends(get_db)
+):
+
+    existing = db.query(EventSeen).filter(
+        EventSeen.event_id == event_id,
+        EventSeen.username == username
+    ).first()
+
+    if existing:
+        return {"message": "Already seen"}
+
+    seen = EventSeen(
+        event_id=event_id,
+        username=username
+    )
+
+    db.add(seen)
+    db.commit()
+
+    return {"message": "Event marked seen"}        
+
+
+@app.delete("/events/{event_id}")
+def delete_event(event_id: int, db: Session = Depends(get_db)):
+    event = db.query(Event).filter(Event.id == event_id).first()
+
+    if not event:
+        raise HTTPException(
+            status_code=404,
+            detail="Event not found"
+        )
+
+    db.delete(event)
+    db.commit()
+
+    return {"message": "Event deleted successfully"}    
+
+
+
+@app.post("/expenses")
+def create_expense(
+    data: ExpenseCreate,
+    db: Session = Depends(get_db)
+):
+
+    expense = Expense(
+        username=data.username,
+        expense_date=data.expense_date,
+        expense_type=data.expense_type,
+        description=data.description,
+        from_location=data.from_location,
+        to_location=data.to_location,
+        total_km=data.total_km,
+        amount=data.amount,
+        remarks=data.remarks,
+        status="Pending"
+    )
+
+    db.add(expense)
+    db.commit()
+    db.refresh(expense)
+
+    return {
+        "message": "Expense added successfully"
+    } 
+
+@app.get("/expenses")
+def get_expenses(
+    current_user: dict = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+
+    username = current_user["username"]
+    role = current_user["role"].lower()
+
+    if role == "admin":
+        return db.query(Expense).order_by(
+            Expense.expense_date.desc()
+        ).all()
+
+    return db.query(Expense).filter(
+        Expense.username == username
+    ).order_by(
+        Expense.expense_date.desc()
+    ).all()      
+
+@app.delete("/expenses/{expense_id}")
+def delete_expense(
+    expense_id: int,
+    db: Session = Depends(get_db)
+):
+
+    expense = db.query(Expense).filter(
+        Expense.id == expense_id
+    ).first()
+
+    if not expense:
+        return {"message": "Expense not found"}
+
+    db.delete(expense)
+    db.commit()
+
+    return {
+        "message": "Expense deleted successfully"
+    }    
+
+@app.put("/expenses/{expense_id}/status")
+def update_expense_status(
+    expense_id: int,
+    status: str,
+    db: Session = Depends(get_db)
+):
+    expense = db.query(Expense).filter(
+        Expense.id == expense_id
+    ).first()
+
+    if not expense:
+        return {"message": "Expense not found"}
+
+    expense.status = status
+
+    db.commit()
+
+    return {"message": "Status updated"}   
+
+@app.post("/project-handover")
+def create_project_handover(
+    data: ProjectHandoverCreate,
+    db: Session = Depends(get_db)
+):
+
+    handover = ProjectHandover(
+        project_name=data.project_name,
+        customer_name=data.customer_name,
+        engineer=data.engineer,
+
+        completion_date=data.completion_date,
+
+        plc_brand=data.plc_brand,
+        plc_model=data.plc_model,
+        plc_ip=data.plc_ip,
+        plc_password=data.plc_password,
+        plc_cpu_part_number=data.plc_cpu_part_number,
+        plc_firmware_version=data.plc_firmware_version,
+        rack_slot=data.rack_slot,
+        plc_serial_number=data.plc_serial_number,
+
+        scada_name=data.scada_name,
+        scada_version=data.scada_version,
+        scada_ip=data.scada_ip,
+        scada_password=data.scada_password,
+
+        communication_type=data.communication_type,
+
+        remarks=data.remarks,
+        commissioning_problem=data.commissioning_problem,
+
+        solution=data.solution,
+
+        pending_work=data.pending_work,
+
+        engineer_notes=data.engineer_notes,
+
+        customer_notes=data.customer_notes,
+
+
+    )
+
+    db.add(handover)
+    db.commit()
+    db.refresh(handover)
+
+    return {
+        "message": "Project handover saved successfully"
+    }    
+
+
+from sqlalchemy import text
+print("Loading update-project-handover route...")
+
+@app.get("/debug/update-project-handover")
+def update_project_handover(db: Session = Depends(get_db)):
+
+    db.execute(text("""
+        ALTER TABLE project_handover
+        ADD COLUMN plc_cpu_part_number VARCHAR(100),
+        ADD COLUMN plc_firmware_version VARCHAR(100),
+        ADD COLUMN rack_slot VARCHAR(100),
+        ADD COLUMN plc_serial_number VARCHAR(100),
+        ADD COLUMN commissioning_problem TEXT,
+        ADD COLUMN solution TEXT,
+        ADD COLUMN pending_work TEXT,
+        ADD COLUMN engineer_notes TEXT,
+        ADD COLUMN customer_notes TEXT;
+    """))
+
+    db.commit()
+
+    return {"message": "Table Updated Successfully"}
+
+@app.get("/project-handover")
+def get_project_handovers(db: Session = Depends(get_db)):
+    return db.query(ProjectHandover).order_by(ProjectHandover.id.desc()).all()   
+
+
+@app.delete("/project-handover/{handover_id}")
+def delete_project_handover(
+    handover_id: int,
+    db: Session = Depends(get_db)
+):
+    handover = (
+        db.query(ProjectHandover)
+        .filter(ProjectHandover.id == handover_id)
+        .first()
+    )
+
+    if not handover:
+        raise HTTPException(status_code=404, detail="Record not found")
+
+    db.delete(handover)
+    db.commit()
+
+    return {"message": "Deleted Successfully"}   
+
+
+@app.put("/project-handover/{handover_id}")
+def update_project_handover(
+    handover_id: int,
+    data: ProjectHandoverCreate,
+    db: Session = Depends(get_db)
+):
+    handover = (
+        db.query(ProjectHandover)
+        .filter(ProjectHandover.id == handover_id)
+        .first()
+    )
+
+    if not handover:
+        raise HTTPException(status_code=404, detail="Not Found")
+
+    for key, value in data.dict().items():
+        setattr(handover, key, value)
+
+    db.commit()
+    db.refresh(handover)
+
+    return {"message": "Updated Successfully"}   
+
+
+@app.get("/projects-list")
+def get_projects_list(db: Session = Depends(get_db)):
+    return db.query(Project).order_by(Project.project_name).all()   

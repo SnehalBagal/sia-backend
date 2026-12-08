@@ -1,4 +1,4 @@
-from fastapi import FastAPI, Depends, HTTPException
+from fastapi import FastAPI, Depends, HTTPException, UploadFile, File
 from fastapi.middleware.cors import CORSMiddleware
 
 from sqlalchemy.orm import Session
@@ -35,6 +35,20 @@ from app.schemas.notification import NotificationCreate
 from app.schemas.expense import ExpenseCreate
 from app.schemas.project_handover import ProjectHandoverCreate
 from app.schemas.login import LoginRequest
+from app.models.uploaded_file import UploadedFile
+from fastapi.responses import RedirectResponse, FileResponse
+
+from app.google_drive import (
+    get_authorization_url,
+    complete_oauth,
+    upload_file,
+    download_file
+)
+import os
+import tempfile
+import shutil
+
+from starlette.background import BackgroundTask
 
 app = FastAPI()
 Base.metadata.create_all(bind=engine)
@@ -1286,3 +1300,170 @@ def update_project_handover(
 @app.get("/projects-list")
 def get_projects_list(db: Session = Depends(get_db)):
     return db.query(Project).order_by(Project.project_name).all()   
+
+@app.get("/google-drive/authorize")
+def google_drive_authorize():
+    authorization_url = get_authorization_url()
+    return RedirectResponse(url=authorization_url)
+
+
+@app.get("/google-drive/callback")
+def google_drive_callback(code: str, state: str):
+
+    try:
+        complete_oauth(code, state)
+
+        return {
+            "message": "Google Drive connected successfully!"
+        }
+
+    except Exception as e:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Google Drive authorization failed: {str(e)}"
+        )    
+
+
+
+# ==========================================
+# SIA GOOGLE DRIVE FILE MANAGEMENT
+# ==========================================
+
+@app.post("/upload-file")
+async def upload_sia_file(
+    file: UploadFile = File(...),
+    current_user: dict = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    temp_path = None
+
+    try:
+        if not file.filename:
+            raise HTTPException(status_code=400, detail="No filename provided")
+
+        filename = os.path.basename(file.filename.replace("\\", "/"))
+
+        # Save temporarily before uploading to Google Drive
+        suffix = os.path.splitext(filename)[1]
+
+        with tempfile.NamedTemporaryFile(
+            delete=False,
+            suffix=suffix
+        ) as temp:
+            temp_path = temp.name
+            shutil.copyfileobj(file.file, temp)
+
+        # Upload actual file to Google Drive
+        drive_result = upload_file(temp_path)
+
+        # Save file information in PostgreSQL
+        record = UploadedFile(
+            filename=filename,
+            file_path=drive_result["id"],
+            uploaded_by=current_user["username"]
+        )
+
+        db.add(record)
+        db.commit()
+        db.refresh(record)
+
+        return {
+            "message": "File uploaded successfully",
+            "id": record.id,
+            "filename": record.filename
+        }
+
+    except HTTPException:
+        db.rollback()
+        raise
+
+    except Exception as e:
+        db.rollback()
+        raise HTTPException(
+            status_code=500,
+            detail=f"File upload failed: {str(e)}"
+        )
+
+    finally:
+        if temp_path and os.path.exists(temp_path):
+            os.remove(temp_path)
+
+        await file.close()
+
+
+# ==========================================
+# GET ALL UPLOADED FILES
+# ==========================================
+
+@app.get("/files")
+def get_uploaded_files(
+    current_user: dict = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+
+    files = db.query(UploadedFile).order_by(
+        UploadedFile.created_at.desc()
+    ).all()
+
+    return [
+        {
+            "id": item.id,
+            "filename": item.filename,
+            "uploaded_by": item.uploaded_by,
+            "created_at": item.created_at
+        }
+        for item in files
+    ]
+
+
+# ==========================================
+# DOWNLOAD FILE FROM GOOGLE DRIVE
+# ==========================================
+
+@app.get("/download-file/{file_id}")
+def download_sia_file(
+    file_id: int,
+    current_user: dict = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+
+    record = db.query(UploadedFile).filter(
+        UploadedFile.id == file_id
+    ).first()
+
+    if not record:
+        raise HTTPException(
+            status_code=404,
+            detail="File not found"
+        )
+
+    temp_path = None
+
+    try:
+        suffix = os.path.splitext(record.filename)[1]
+
+        with tempfile.NamedTemporaryFile(
+            delete=False,
+            suffix=suffix
+        ) as temp:
+            temp_path = temp.name
+
+        # Download from Google Drive
+        download_file(record.file_path, temp_path)
+
+        return FileResponse(
+            path=temp_path,
+            filename=record.filename,
+            media_type="application/octet-stream",
+            background=BackgroundTask(os.remove, temp_path)
+        )
+
+    except Exception as e:
+
+        if temp_path and os.path.exists(temp_path):
+            os.remove(temp_path)
+
+        raise HTTPException(
+            status_code=500,
+            detail=f"File download failed: {str(e)}"
+        )

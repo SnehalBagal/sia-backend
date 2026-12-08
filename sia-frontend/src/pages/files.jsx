@@ -73,7 +73,7 @@ export default function Files() {
     const token = localStorage.getItem("token");
 
     const res = await axios.get(
-      "https://sia-backend-khcp.onrender.com/download-file/${fileId}",
+      `https://sia-backend-khcp.onrender.com/download-file/${fileId}`,
       {
         headers: {
           Authorization: `Bearer ${token}`

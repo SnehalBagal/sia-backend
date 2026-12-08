@@ -1,5 +1,5 @@
 import { useNavigate } from "react-router-dom";
-import axios from "axios";
+import API from "../api";
 import { useState } from "react";
 
 export default function Login() {
@@ -10,48 +10,46 @@ export default function Login() {
 
   const navigate = useNavigate();
 
+  
   const login = async () => {
-
     if (!username.trim() || !password) {
       alert("Please enter username and password");
       return;
-    }
+    } 
 
     try {
+      const res = await API.post("/login", {
+        username: username.trim(),
+        password
+      });
 
-      const res = await axios.post(
-        "https://sia-backend-khcp.onrender.com/login",
-        {
-          username: username.trim(),
-          password
-        }
-      );
-
-      // Make sure login response contains a token
       if (!res.data || !res.data.access_token) {
         alert("Login Failed");
         return;
       }
 
+      // Save authentication information
       localStorage.setItem("token", res.data.access_token);
       localStorage.setItem("username", res.data.user);
       localStorage.setItem("role", res.data.role);
 
-      await axios.post(
-        `https://sia-backend-khcp.onrender.com/login-time/${res.data.user}`
-      );
+      // Record login time separately
+      try {
+        await API.post(
+          `/login-time/${encodeURIComponent(res.data.user)}`
+        );
+        console.log("Login time recorded successfully");
+      } catch (timeError) {
+        console.error("Login time recording failed:", timeError);
+        alert("Login successful, but login time could not be recorded.");
+      }
 
-      console.log(res.data);
-
-      alert("Login Successful");
-
+      console.log("Login response:", res.data);
       navigate("/dashboard");
 
     } catch (err) {
+      console.error("Login error:", err);
 
-      console.log(err);
-
-      // Clear any old login information
       localStorage.removeItem("token");
       localStorage.removeItem("username");
       localStorage.removeItem("role");
@@ -63,6 +61,7 @@ export default function Login() {
       }
     }
   };
+
 
   return (
 

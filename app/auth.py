@@ -2,12 +2,13 @@ from jose import jwt, JWTError
 from datetime import datetime, timedelta
 
 from fastapi import Depends, HTTPException
-from fastapi.security import OAuth2PasswordRequestForm, OAuth2PasswordBearer
+from fastapi.security import OAuth2PasswordRequestForm
+from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 
 SECRET_KEY = "sia_secret_key"
 ALGORITHM = "HS256"
 
-oauth2_scheme = OAuth2PasswordBearer(tokenUrl="login")
+bearer_scheme = HTTPBearer()
 
 
 def create_access_token(data: dict):
@@ -30,20 +31,39 @@ def login(form_data: OAuth2PasswordRequestForm = Depends()):
     return {"access_token": token, "token_type": "bearer"}
 
 
-def get_current_user(token: str = Depends(oauth2_scheme)):
+
+def get_current_user(
+    credentials: HTTPAuthorizationCredentials = Depends(bearer_scheme)
+):
+    token = credentials.credentials
+
     try:
-        payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
+        payload = jwt.decode(
+            token,
+            SECRET_KEY,
+            algorithms=[ALGORITHM]
+        )
 
         username = payload.get("sub")
         role = payload.get("role")
 
         if username is None:
-            raise HTTPException(status_code=401, detail="Invalid token")
+            raise HTTPException(
+                status_code=401,
+                detail="Invalid token"
+            )
 
-        return {"username": username, "role": role}
+        return {
+            "username": username,
+            "role": role
+        }
 
     except JWTError:
-        raise HTTPException(status_code=401, detail="Could not validate token")
+        raise HTTPException(
+            status_code=401,
+            detail="Could not validate token"
+        )
+
 
 
 def admin_required(current_user: dict = Depends(get_current_user)):
