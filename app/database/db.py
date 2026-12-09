@@ -42,6 +42,9 @@ if DATABASE_URL.startswith("postgresql"):
         DATABASE_URL,
         pool_pre_ping=True,
         pool_recycle=280,
+        connect_args={
+            "options": "-csearch_path=defaultdb,public"
+        }
     )
 else:
     engine = create_engine(
