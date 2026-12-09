@@ -18,9 +18,11 @@ export default function Dashboard() {
 
     if (!token) {
       navigate("/");
+      return;
     }
 
     fetchTasks();
+    fetchFileUploadNotifications();
   }, []);
 
   const fetchTasks = async () => {
@@ -87,11 +89,119 @@ const fetchPopupEvents = async () => {
   }
 };
 
+const [fileNotifications, setFileNotifications] = useState([]);
+const [showFilePopup, setShowFilePopup] = useState(false);
+
+const fetchFileUploadNotifications = async () => {
+  try {
+    const token = localStorage.getItem("token");
+
+    const res = await axios.get(
+      "https://sia-backend-khcp.onrender.com/file-upload-notifications",
+      {
+        headers: {
+          Authorization: `Bearer ${token}`
+        }
+      }
+    );
+
+    if (Array.isArray(res.data) && res.data.length > 0) {
+      setFileNotifications(res.data);
+      setShowFilePopup(true);
+    }
+  } catch (err) {
+    console.log("File notification error:", err);
+  }
+};
+
 
 
   return (
     <div>
       <Sidebar />
+
+
+      {showFilePopup && fileNotifications.length > 0 && (
+        <div
+          style={{
+            position: "fixed",
+            inset: 0,
+            background: "rgba(0,0,0,0.55)",
+            display: "flex",
+            justifyContent: "center",
+            alignItems: "center",
+            zIndex: 10000
+          }}
+        >
+          <div
+            style={{
+              background: "white",
+              padding: "30px",
+              borderRadius: "12px",
+              width: "450px",
+              maxWidth: "90%",
+              boxShadow: "0 10px 30px rgba(0,0,0,0.3)"
+            }}
+          >
+            <h2>📁 New Files Uploaded</h2>
+
+            <p>New files have been uploaded to the SIA Google Drive folder.</p>
+
+            {fileNotifications.map((item) => (
+              <div
+                key={item.id}
+                style={{
+                  borderBottom: "1px solid #ddd",
+                  padding: "12px 0"
+                }}
+              >
+                <strong>File:</strong> {item.filename}
+                <br />
+                <strong>Uploaded by:</strong> {item.uploaded_by}
+              </div>
+            ))}
+
+            <button
+              onClick={async () => {
+                try {
+                  const token = localStorage.getItem("token");
+
+                  for (const item of fileNotifications) {
+                    await axios.post(
+                      `https://sia-backend-khcp.onrender.com/file-upload-notifications/${item.id}/seen`,
+                    {},
+                      {
+                        headers: {
+                          Authorization: `Bearer ${token}`
+                        }
+                      }
+                    );
+                  }
+
+                  setShowFilePopup(false);
+                  setFileNotifications([]);
+                } catch (err) {
+                  console.error("Could not mark notifications as seen:", err);
+                  alert("Unable to close notifications. Please try again.");
+                }
+              }}
+              style={{
+                marginTop: "20px",
+                width: "100%",
+                padding: "12px",
+                background: "#2563eb",
+                color: "white",
+                border: "none",
+                borderRadius: "8px",
+                cursor: "pointer"
+              }}
+            >
+              Close
+            </button>
+          </div>
+        </div>
+      )}
+
 
       {showEventPopup && popupEvents.length > 0 && (
   <div

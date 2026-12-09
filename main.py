@@ -16,6 +16,8 @@ from app.models.attendance import Attendance
 from app.models.task_comment import TaskComment
 from app.models.event import Event
 from app.models.event_seen import EventSeen
+from app.models.file_upload_notification import FileUploadNotification
+from datetime import timedelta
 from app.models.expense import Expense
 from app.models.project_handover import ProjectHandover
 from app.models.project_report import ProjectReport
@@ -1031,8 +1033,10 @@ def popup_events(
 
     
 
+    today = datetime.now().date()
+
     today_events = db.query(Event).filter(
-        Event.created_at >= cutoff_time
+        Event.event_date == today
     ).all()
 
     unseen_events = []
@@ -1373,9 +1377,30 @@ def upload_sia_file(
             file_path=drive_result["id"],  # Store Google Drive ID in existing column
             uploaded_by=username,
         )
+        
         db.add(record)
+
+        # Notify all active employees about the uploaded file
+        now = datetime.utcnow()
+
+        active_employees = db.query(Employee).filter(
+            Employee.status == "active"
+        ).all()
+
+        for employee in active_employees:
+            notification = FileUploadNotification(
+                filename=safe_filename,
+                uploaded_by=username,
+                recipient_username=employee.username,
+                created_at=now,
+                expires_at=now + timedelta(hours=48),
+                is_seen=False
+            )
+            db.add(notification)
+
         db.commit()
         db.refresh(record)
+
         return {
             "message": "File uploaded successfully",
             "id": record.id,
@@ -1466,4 +1491,66 @@ def delete_sia_file(
     except Exception as exc:
         db.rollback()
         raise HTTPException(status_code=502, detail=f"File deletion failed: {str(exc)}")
+
+
+# --------------------------------------------------
+# FILE UPLOAD NOTIFICATIONS
+# --------------------------------------------------
+
+@app.get("/file-upload-notifications")
+def get_file_upload_notifications(
+    current_user=Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    username = _sia_username(current_user)
+
+    if not username:
+        raise HTTPException(status_code=401, detail="User not identified")
+
+    now = datetime.utcnow()
+
+    notifications = db.query(FileUploadNotification).filter(
+        FileUploadNotification.recipient_username == username,
+        FileUploadNotification.is_seen == False,
+        FileUploadNotification.expires_at > now
+    ).order_by(
+        FileUploadNotification.created_at.desc()
+    ).all()
+
+    return [
+        {
+            "id": item.id,
+            "filename": item.filename,
+            "uploaded_by": item.uploaded_by,
+            "created_at": item.created_at.isoformat(),
+            "expires_at": item.expires_at.isoformat()
+        }
+        for item in notifications
+    ]
+
+
+@app.post("/file-upload-notifications/{notification_id}/seen")
+def mark_file_upload_notification_seen(
+    notification_id: int,
+    current_user=Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    username = _sia_username(current_user)
+
+    if not username:
+        raise HTTPException(status_code=401, detail="User not identified")
+
+    notification = db.query(FileUploadNotification).filter(
+        FileUploadNotification.id == notification_id,
+        FileUploadNotification.recipient_username == username
+    ).first()
+
+    if not notification:
+        raise HTTPException(status_code=404, detail="Notification not found")
+
+    notification.is_seen = True
+    db.commit()
+
+    return {"message": "Notification marked as seen"}
+
 
