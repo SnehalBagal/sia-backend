@@ -37,6 +37,9 @@ from app.schemas.project_handover import ProjectHandoverCreate
 from app.schemas.login import LoginRequest
 from app.models.uploaded_file import UploadedFile
 from fastapi.responses import RedirectResponse, FileResponse
+from app.google_drive import delete_file as drive_delete_file
+from starlette.background import BackgroundTask
+from app.google_drive import delete_file as drive_delete_file
 
 from app.google_drive import (
     get_authorization_url,
@@ -48,7 +51,6 @@ import os
 import tempfile
 import shutil
 
-from starlette.background import BackgroundTask
 
 app = FastAPI()
 Base.metadata.create_all(bind=engine)
@@ -1325,82 +1327,80 @@ def google_drive_callback(code: str, state: str):
 
 
 
-# ==========================================
-# SIA GOOGLE DRIVE FILE MANAGEMENT
-# ==========================================
+
+
+def _sia_username(current_user):
+    if isinstance(current_user, dict):
+        return current_user.get("username") or current_user.get("sub") or current_user.get("user")
+    return getattr(current_user, "username", None) or getattr(current_user, "user", None)
+
+def _sia_role(current_user):
+    if isinstance(current_user, dict):
+        return current_user.get("role")
+    return getattr(current_user, "role", None)
 
 @app.post("/upload-file")
-async def upload_sia_file(
+def upload_sia_file(
     file: UploadFile = File(...),
-    current_user: dict = Depends(get_current_user),
-    db: Session = Depends(get_db)
+    current_user=Depends(get_current_user),
+    db: Session = Depends(get_db),
 ):
+    username = _sia_username(current_user)
+    if not username:
+        raise HTTPException(status_code=401, detail="Unable to identify logged-in user")
+    if not file.filename:
+        raise HTTPException(status_code=400, detail="Filename is missing")
+
+    safe_filename = os.path.basename(file.filename).replace("\x00", "")
+    if not safe_filename:
+        raise HTTPException(status_code=400, detail="Invalid filename")
+
     temp_path = None
-
+    drive_result = None
     try:
-        if not file.filename:
-            raise HTTPException(status_code=400, detail="No filename provided")
-
-        filename = os.path.basename(file.filename.replace("\\", "/"))
-
-        # Save temporarily before uploading to Google Drive
-        suffix = os.path.splitext(filename)[1]
-
-        with tempfile.NamedTemporaryFile(
-            delete=False,
-            suffix=suffix
-        ) as temp:
+        with tempfile.NamedTemporaryFile(delete=False, suffix=os.path.splitext(safe_filename)[1]) as temp:
             temp_path = temp.name
             shutil.copyfileobj(file.file, temp)
 
-        # Upload actual file to Google Drive
+        if os.path.getsize(temp_path) == 0:
+            raise HTTPException(status_code=400, detail="The selected file is empty")
+
         drive_result = upload_file(temp_path)
-
-        # Save file information in PostgreSQL
         record = UploadedFile(
-            filename=filename,
-            file_path=drive_result["id"],
-            uploaded_by=current_user["username"]
+            filename=safe_filename,
+            file_path=drive_result["id"],  # Store Google Drive ID in existing column
+            uploaded_by=username,
         )
-
         db.add(record)
         db.commit()
         db.refresh(record)
-
         return {
             "message": "File uploaded successfully",
             "id": record.id,
-            "filename": record.filename
+            "filename": record.filename,
+            "uploaded_by": record.uploaded_by,
         }
-
     except HTTPException:
         db.rollback()
         raise
-
-    except Exception as e:
+    except Exception as exc:
         db.rollback()
-        raise HTTPException(
-            status_code=500,
-            detail=f"File upload failed: {str(e)}"
-        )
-
+        if drive_result and drive_result.get("id"):
+            try:
+                drive_delete_file(drive_result["id"])
+            except Exception:
+                pass
+        raise HTTPException(status_code=500, detail=f"File upload failed: {str(exc)}")
     finally:
         if temp_path and os.path.exists(temp_path):
             os.remove(temp_path)
-
-        await file.close()
-
-
-# ==========================================
-# GET ALL UPLOADED FILES
-# ==========================================
+        file.file.close()
 
 @app.get("/files")
-def get_uploaded_files(
-    current_user: dict = Depends(get_current_user),
-    db: Session = Depends(get_db)
+def get_sia_files(
+    current_user=Depends(get_current_user),
+    db: Session = Depends(get_db),
 ):
-
     files = db.query(UploadedFile).order_by(
         UploadedFile.created_at.desc()
     ).all()
@@ -1415,55 +1415,53 @@ def get_uploaded_files(
         for item in files
     ]
 
-
-# ==========================================
-# DOWNLOAD FILE FROM GOOGLE DRIVE
-# ==========================================
-
 @app.get("/download-file/{file_id}")
 def download_sia_file(
     file_id: int,
-    current_user: dict = Depends(get_current_user),
-    db: Session = Depends(get_db)
+    current_user=Depends(get_current_user),
+    db: Session = Depends(get_db),
 ):
-
-    record = db.query(UploadedFile).filter(
-        UploadedFile.id == file_id
-    ).first()
-
+    record = db.query(UploadedFile).filter(UploadedFile.id == file_id).first()
     if not record:
-        raise HTTPException(
-            status_code=404,
-            detail="File not found"
-        )
+        raise HTTPException(status_code=404, detail="File not found")
 
     temp_path = None
-
     try:
-        suffix = os.path.splitext(record.filename)[1]
-
-        with tempfile.NamedTemporaryFile(
-            delete=False,
-            suffix=suffix
-        ) as temp:
+        with tempfile.NamedTemporaryFile(delete=False, suffix=os.path.splitext(record.filename)[1]) as temp:
             temp_path = temp.name
-
-        # Download from Google Drive
         download_file(record.file_path, temp_path)
-
         return FileResponse(
             path=temp_path,
             filename=record.filename,
             media_type="application/octet-stream",
-            background=BackgroundTask(os.remove, temp_path)
+            background=BackgroundTask(os.remove, temp_path),
         )
-
-    except Exception as e:
-
+    except Exception as exc:
         if temp_path and os.path.exists(temp_path):
             os.remove(temp_path)
+        raise HTTPException(status_code=502, detail=f"File download failed: {str(exc)}")
 
-        raise HTTPException(
-            status_code=500,
-            detail=f"File download failed: {str(e)}"
-        )
+@app.delete("/delete-file/{file_id}")
+def delete_sia_file(
+    file_id: int,
+    current_user=Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    record = db.query(UploadedFile).filter(UploadedFile.id == file_id).first()
+    if not record:
+        raise HTTPException(status_code=404, detail="File not found")
+
+    username = _sia_username(current_user)
+    role = (_sia_role(current_user) or "").lower()
+    if record.uploaded_by != username and role not in ("admin", "administrator"):
+        raise HTTPException(status_code=403, detail="Not allowed to delete this file")
+
+    try:
+        drive_delete_file(record.file_path)
+        db.delete(record)
+        db.commit()
+        return {"message": "File deleted successfully"}
+    except Exception as exc:
+        db.rollback()
+        raise HTTPException(status_code=502, detail=f"File deletion failed: {str(exc)}")
+
