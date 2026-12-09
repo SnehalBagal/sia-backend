@@ -4,7 +4,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.orm import Session
 from sqlalchemy import Column, Integer, String, Text, DateTime, func
 
-from datetime import datetime, date
+from datetime import datetime, date, timedelta
 from zoneinfo import ZoneInfo
 
 from app.database.db import SessionLocal, engine, Base
@@ -1020,22 +1020,24 @@ def delete_event(
 
     return {"message": "Event deleted"}       
 
+
+
 @app.get("/popup-events/{username}")
 def popup_events(
     username: str,
     db: Session = Depends(get_db)
 ):
+    cutoff_time = datetime.now() - timedelta(hours=48)
 
-    today = datetime.now().date()
+    
 
     today_events = db.query(Event).filter(
-        Event.event_date == today
+        Event.created_at >= cutoff_time
     ).all()
 
     unseen_events = []
 
     for event in today_events:
-
         seen = db.query(EventSeen).filter(
             EventSeen.event_id == event.id,
             EventSeen.username == username
@@ -1046,13 +1048,13 @@ def popup_events(
 
     return unseen_events
 
+
 @app.post("/events/{event_id}/seen/{username}")
 def mark_event_seen(
     event_id: int,
     username: str,
     db: Session = Depends(get_db)
 ):
-
     existing = db.query(EventSeen).filter(
         EventSeen.event_id == event_id,
         EventSeen.username == username
@@ -1069,7 +1071,7 @@ def mark_event_seen(
     db.add(seen)
     db.commit()
 
-    return {"message": "Event marked seen"}        
+    return {"message": "Event marked seen"}   
 
 
 @app.delete("/events/{event_id}")

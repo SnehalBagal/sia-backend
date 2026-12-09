@@ -1,4 +1,4 @@
-from sqlalchemy import Column, Integer, String, Text, Date
+from sqlalchemy import Column, Integer, String, Text, Date, DateTime, func
 from app.database.db import Base
 
 
@@ -16,3 +16,9 @@ class Event(Base):
     description = Column(Text)
 
     created_by = Column(String(100))
+
+    created_at = Column(
+        DateTime,
+        nullable=False,
+        server_default=func.now()
+    )    
