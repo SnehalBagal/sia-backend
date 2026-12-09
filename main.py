@@ -39,7 +39,7 @@ from app.models.uploaded_file import UploadedFile
 from fastapi.responses import RedirectResponse, FileResponse
 from app.google_drive import delete_file as drive_delete_file
 from starlette.background import BackgroundTask
-from app.google_drive import delete_file as drive_delete_file
+
 
 from app.google_drive import (
     get_authorization_url,
