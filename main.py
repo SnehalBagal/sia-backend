@@ -1378,13 +1378,17 @@ def upload_sia_file(
             uploaded_by=username,
         )
         
+        
         db.add(record)
+
+        # Save the file record first to generate its database ID
+        db.flush()
 
         # Notify all active employees about the uploaded file
         now = datetime.utcnow()
 
         active_employees = db.query(Employee).filter(
-            Employee.status == "active"
+            func.lower(Employee.status) == "active"
         ).all()
 
         for employee in active_employees:
@@ -1392,11 +1396,14 @@ def upload_sia_file(
                 filename=safe_filename,
                 uploaded_by=username,
                 recipient_username=employee.username,
+                uploaded_file_id=record.id,
                 created_at=now,
                 expires_at=now + timedelta(hours=48),
-                is_seen=False
+                is_seen=False,
+                is_downloaded=False
             )
             db.add(notification)
+
 
         db.commit()
         db.refresh(record)
@@ -1442,31 +1449,72 @@ def get_sia_files(
         for item in files
     ]
 
+
 @app.get("/download-file/{file_id}")
 def download_sia_file(
     file_id: int,
     current_user=Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    record = db.query(UploadedFile).filter(UploadedFile.id == file_id).first()
+    username = _sia_username(current_user)
+
+    if not username:
+        raise HTTPException(
+            status_code=401,
+            detail="User not identified"
+        )
+
+    record = db.query(UploadedFile).filter(
+        UploadedFile.id == file_id
+    ).first()
+
     if not record:
-        raise HTTPException(status_code=404, detail="File not found")
+        raise HTTPException(
+            status_code=404,
+            detail="File not found"
+        )
 
     temp_path = None
+
     try:
-        with tempfile.NamedTemporaryFile(delete=False, suffix=os.path.splitext(record.filename)[1]) as temp:
+        with tempfile.NamedTemporaryFile(
+            delete=False,
+            suffix=os.path.splitext(record.filename)[1]
+        ) as temp:
             temp_path = temp.name
+
+        # Download file from Google Drive
         download_file(record.file_path, temp_path)
+
+        # Mark only this employee's notification as downloaded
+        db.query(FileUploadNotification).filter(
+            FileUploadNotification.uploaded_file_id == file_id,
+            FileUploadNotification.recipient_username == username
+        ).update(
+            {"is_downloaded": True},
+            synchronize_session=False
+        )
+
+        db.commit()
+
         return FileResponse(
             path=temp_path,
             filename=record.filename,
             media_type="application/octet-stream",
             background=BackgroundTask(os.remove, temp_path),
         )
+
     except Exception as exc:
+        db.rollback()
+
         if temp_path and os.path.exists(temp_path):
             os.remove(temp_path)
-        raise HTTPException(status_code=502, detail=f"File download failed: {str(exc)}")
+
+        raise HTTPException(
+            status_code=502,
+            detail=f"File download failed: {str(exc)}"
+        )
+
 
 @app.delete("/delete-file/{file_id}")
 def delete_sia_file(
@@ -1511,7 +1559,7 @@ def get_file_upload_notifications(
 
     notifications = db.query(FileUploadNotification).filter(
         FileUploadNotification.recipient_username == username,
-        FileUploadNotification.is_seen == False,
+        FileUploadNotification.is_downloaded == False,
         FileUploadNotification.expires_at > now
     ).order_by(
         FileUploadNotification.created_at.desc()
