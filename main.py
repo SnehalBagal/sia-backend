@@ -87,31 +87,53 @@ def get_db():
 def home():
     return {"message": "SIA Running"}
 
+
 @app.post("/login")
 def login(
     data: LoginRequest,
     db: Session = Depends(get_db)
 ):
-
     employee = db.query(Employee).filter(
         Employee.username == data.username
     ).first()
 
-    # Username does not exist
+    # Validate username
     if not employee:
         raise HTTPException(
             status_code=401,
             detail="Invalid username or password"
         )
 
-    # Password is incorrect
+    # Validate password
     if not verify_password(data.password, employee.password):
         raise HTTPException(
             status_code=401,
             detail="Invalid username or password"
         )
 
-    # Create JWT only after username AND password are correct
+    # AUTOMATIC DAILY ATTENDANCE
+    utc_now = datetime.now(ZoneInfo("UTC"))
+    india_now = utc_now.astimezone(
+        ZoneInfo("Asia/Kolkata")
+    )
+    today = india_now.date()
+
+    today_attendance = db.query(Attendance).filter(
+        Attendance.username == employee.username,
+        Attendance.work_date == today
+    ).first()
+
+    if not today_attendance:
+        new_attendance = Attendance(
+            username=employee.username,
+            work_date=today,
+            login_time=utc_now
+        )
+
+        db.add(new_attendance)
+        db.commit()
+
+    # Create JWT after successful validation
     token = create_access_token({
         "sub": employee.username,
         "role": employee.role
@@ -124,6 +146,7 @@ def login(
         "user": employee.username,
         "role": employee.role
     }
+
 
 @app.post("/create-project")
 def create_project(
@@ -374,6 +397,8 @@ def login_time(
         "work_date": attendance.work_date
     }
 
+
+
 @app.put("/logout-time/{username}")
 def logout_time(
     username: str,
@@ -381,7 +406,7 @@ def logout_time(
 ):
     attendance = db.query(Attendance).filter(
         Attendance.username == username,
-        Attendance.logout_time == None
+        Attendance.logout_time.is_(None)
     ).order_by(
         Attendance.id.desc()
     ).first()
@@ -389,37 +414,33 @@ def logout_time(
     if not attendance:
         return {"message": "No active login found"}
 
-    
-    india_time = datetime.now(
-        ZoneInfo("Asia/Kolkata")
-    ).replace(tzinfo=None)
+    # Store logout time in UTC, matching login time
+    utc_now = datetime.now(ZoneInfo("UTC"))
+    attendance.logout_time = utc_now
 
-    attendance.logout_time = india_time
-
-    if attendance.login_time and attendance.logout_time:
-
+    if attendance.login_time:
         login_time = attendance.login_time
 
-        # Convert timezone-aware login time to Indian local time
-        # and remove timezone information for calculation.
-        if login_time.tzinfo is not None:
-            login_time = login_time.astimezone(
-                ZoneInfo("Asia/Kolkata")
-            ).replace(tzinfo=None)
+        # Handle older records stored without timezone
+        if login_time.tzinfo is None:
+            login_time = login_time.replace(
+                tzinfo=ZoneInfo("UTC")
+            )
 
-        diff = attendance.logout_time - login_time
+        diff = utc_now - login_time
 
         attendance.total_hours = round(
             diff.total_seconds() / 3600,
             2
         )
 
-
     db.commit()
 
     return {
-        "message": "Logout time recorded"
+        "message": "Logout time recorded",
+        "total_hours": attendance.total_hours
     }
+
 
 
 @app.get("/attendance")
