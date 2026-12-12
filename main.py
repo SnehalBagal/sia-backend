@@ -389,6 +389,7 @@ def logout_time(
     if not attendance:
         return {"message": "No active login found"}
 
+    
     india_time = datetime.now(
         ZoneInfo("Asia/Kolkata")
     ).replace(tzinfo=None)
@@ -396,12 +397,23 @@ def logout_time(
     attendance.logout_time = india_time
 
     if attendance.login_time and attendance.logout_time:
-        diff = attendance.logout_time - attendance.login_time
+
+        login_time = attendance.login_time
+
+        # Convert timezone-aware login time to Indian local time
+        # and remove timezone information for calculation.
+        if login_time.tzinfo is not None:
+            login_time = login_time.astimezone(
+                ZoneInfo("Asia/Kolkata")
+            ).replace(tzinfo=None)
+
+        diff = attendance.logout_time - login_time
 
         attendance.total_hours = round(
             diff.total_seconds() / 3600,
             2
         )
+
 
     db.commit()
 
