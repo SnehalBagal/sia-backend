@@ -53,6 +53,29 @@ import os
 import tempfile
 import shutil
 
+from sqlalchemy import text
+
+@app.get("/debug-database")
+def debug_database(db: Session = Depends(get_db)):
+    result = db.execute(text("""
+        SELECT
+            current_database() AS database_name,
+            current_schema() AS schema_name,
+            current_user AS database_user,
+            inet_server_addr()::text AS server_address
+    """)).mappings().first()
+
+    return dict(result)
+
+
+
+
+
+
+
+
+
+
 
 app = FastAPI()
 Base.metadata.create_all(bind=engine)
@@ -357,6 +380,7 @@ def create_first_admin(
     }
 
 
+
 @app.post("/login-time/{username}")
 def login_time(
     username: str,
@@ -368,16 +392,22 @@ def login_time(
 
     today = india_time.date()
 
+    # Find today's existing attendance record,
+    # whether logout has been recorded or not.
     existing = db.query(Attendance).filter(
         Attendance.username == username,
-        Attendance.work_date == today,
-        Attendance.logout_time == None
+        Attendance.work_date == today
+    ).order_by(
+        Attendance.id.asc()
     ).first()
 
     if existing:
         return {
-            "message": "Already logged in today",
-            "login_time": existing.login_time
+            "message": "First login already recorded for today",
+            "username": existing.username,
+            "login_time": existing.login_time,
+            "logout_time": existing.logout_time,
+            "work_date": existing.work_date
         }
 
     attendance = Attendance(
@@ -402,8 +432,18 @@ def login_time(
 @app.put("/logout-time/{username}")
 def logout_time(
     username: str,
+    current_user=Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
+    logged_in_username = _sia_username(current_user)
+    role = _sia_role(current_user)
+
+    if logged_in_username != username and role != "admin":
+        raise HTTPException(
+            status_code=403,
+            detail="You can only record your own logout time"
+        )
+
     attendance = db.query(Attendance).filter(
         Attendance.username == username,
         Attendance.logout_time.is_(None)
@@ -414,14 +454,14 @@ def logout_time(
     if not attendance:
         return {"message": "No active login found"}
 
-    # Store logout time in UTC, matching login time
-    utc_now = datetime.now(ZoneInfo("UTC"))
+    utc_now = datetime.now(
+        ZoneInfo("Asia/Kolkata")
+    ).replace(tzinfo=None)
     attendance.logout_time = utc_now
 
     if attendance.login_time:
         login_time = attendance.login_time
 
-        # Handle older records stored without timezone
         if login_time.tzinfo is None:
             login_time = login_time.replace(
                 tzinfo=ZoneInfo("UTC")
@@ -437,9 +477,10 @@ def logout_time(
     db.commit()
 
     return {
-        "message": "Logout time recorded",
+        "message": "Attendance logout time recorded",
         "total_hours": attendance.total_hours
     }
+
 
 
 
