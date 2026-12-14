@@ -1,3 +1,4 @@
+
 import { useNavigate } from "react-router-dom";
 import API from "../api";
 import { useState } from "react";
@@ -10,14 +11,16 @@ export default function Login() {
 
   const navigate = useNavigate();
 
-  
   const login = async () => {
+
     if (!username.trim() || !password) {
       alert("Please enter username and password");
       return;
-    } 
+    }
 
     try {
+
+      // Step 1: Authenticate user
       const res = await API.post("/login", {
         username: username.trim(),
         password
@@ -28,40 +31,68 @@ export default function Login() {
         return;
       }
 
-      // Save authentication information
-      localStorage.setItem("token", res.data.access_token);
-      localStorage.setItem("username", res.data.user);
-      localStorage.setItem("role", res.data.role);
+      // Step 2: Save authentication information
+      const token = res.data.access_token;
+      const loggedInUser = res.data.user;
+      const role = res.data.role;
 
-      // Record login time separately
+      localStorage.setItem("token", token);
+      localStorage.setItem("username", loggedInUser);
+      localStorage.setItem("role", role);
+
+      console.log("LOGIN SUCCESS:", loggedInUser);
+
+      // Step 3: Record attendance login time
       try {
-        await API.post(
-          `/login-time/${encodeURIComponent(res.data.user)}`
+
+        const attendanceResponse = await API.post(
+          `/login-time/${encodeURIComponent(loggedInUser)}`,
+          {},
+          {
+            headers: {
+              Authorization: `Bearer ${token}`
+            }
+          }
         );
-        console.log("Login time recorded successfully");
+
+        console.log(
+          "ATTENDANCE LOGIN RESPONSE:",
+          attendanceResponse.data
+        );
+
       } catch (timeError) {
-        console.error("Login time recording failed:", timeError);
-        alert("Login successful, but login time could not be recorded.");
+
+        console.error(
+          "ATTENDANCE LOGIN ERROR:",
+          timeError.response?.data || timeError
+        );
+
+        alert(
+          "Login successful, but attendance login time could not be recorded. Please contact admin."
+        );
       }
 
-      console.log("Login response:", res.data);
+      // Step 4: Navigate to dashboard
       navigate("/dashboard");
 
     } catch (err) {
-      console.error("Login error:", err);
+
+      console.error("LOGIN ERROR:", err.response?.data || err);
 
       localStorage.removeItem("token");
       localStorage.removeItem("username");
       localStorage.removeItem("role");
 
       if (err.response) {
-        alert(err.response.data?.detail || "Invalid username or password");
+        alert(
+          err.response.data?.detail ||
+          "Invalid username or password"
+        );
       } else {
         alert("Unable to connect to server");
       }
     }
   };
-
 
   return (
 
@@ -76,8 +107,6 @@ export default function Login() {
       />
 
       <br /><br />
-
-      {/* Password + Eye Button */}
 
       <div
         style={{

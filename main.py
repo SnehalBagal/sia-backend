@@ -374,6 +374,7 @@ def create_first_admin(
 
 
 
+
 @app.post("/login-time/{username}")
 def login_time(
     username: str,
@@ -389,13 +390,9 @@ def login_time(
             detail="You can only record your own login time"
         )
 
-    india_time = datetime.now(
-        ZoneInfo("Asia/Kolkata")
-    ).replace(tzinfo=None)
+    utc_now = datetime.now(ZoneInfo("UTC"))
+    today = datetime.now(ZoneInfo("Asia/Kolkata")).date()
 
-    today = india_time.date()
-
-    # Check whether an active login already exists today
     existing = db.query(Attendance).filter(
         Attendance.username == username,
         Attendance.work_date == today,
@@ -412,7 +409,7 @@ def login_time(
 
     attendance = Attendance(
         username=username,
-        login_time=india_time,
+        login_time=utc_now,
         work_date=today
     )
 
@@ -454,15 +451,12 @@ def logout_time(
     if not attendance:
         return {"message": "No active login found"}
 
-    # Record logout in UTC
     utc_now = datetime.now(ZoneInfo("UTC"))
-
     attendance.logout_time = utc_now
 
     if attendance.login_time:
         login_time = attendance.login_time
 
-        # Compatibility with older records without timezone
         if login_time.tzinfo is None:
             login_time = login_time.replace(
                 tzinfo=ZoneInfo("UTC")
@@ -480,11 +474,9 @@ def logout_time(
 
     return {
         "message": "Attendance logout time recorded",
-        "username": attendance.username,
-        "login_time": attendance.login_time,
-        "logout_time": attendance.logout_time,
         "total_hours": attendance.total_hours
     }
+
 
 
 @app.get("/attendance")
