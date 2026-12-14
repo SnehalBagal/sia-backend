@@ -436,6 +436,7 @@ def login_time(
 
 
 
+
 @app.put("/logout-time/{username}")
 def logout_time(
     username: str,
@@ -451,22 +452,43 @@ def logout_time(
             detail="You can only record your own logout time"
         )
 
+    # Current date in India
+    india_now = datetime.now(
+        ZoneInfo("Asia/Kolkata")
+    )
+    today = india_now.date()
+
+    # Find today's attendance record, regardless of login time
     attendance = db.query(Attendance).filter(
         Attendance.username == username,
-        Attendance.logout_time.is_(None)
+        Attendance.work_date == today
     ).order_by(
-        Attendance.id.desc()
+        Attendance.id.asc()
     ).first()
 
     if not attendance:
-        return {"message": "No active login found"}
+        raise HTTPException(
+            status_code=404,
+            detail="No attendance record found for today"
+        )
 
+    # Do not overwrite an already recorded logout time
+    if attendance.logout_time is not None:
+        return {
+            "message": "Logout time already recorded for today",
+            "login_time": attendance.login_time,
+            "logout_time": attendance.logout_time,
+            "total_hours": attendance.total_hours
+        }
+
+    # Store logout in UTC, consistent with the login endpoint
     utc_now = datetime.now(ZoneInfo("UTC"))
     attendance.logout_time = utc_now
 
     if attendance.login_time:
         login_time = attendance.login_time
 
+        # Handle legacy timestamps without timezone information
         if login_time.tzinfo is None:
             login_time = login_time.replace(
                 tzinfo=ZoneInfo("UTC")
@@ -484,6 +506,9 @@ def logout_time(
 
     return {
         "message": "Attendance logout time recorded",
+        "username": attendance.username,
+        "login_time": attendance.login_time,
+        "logout_time": attendance.logout_time,
         "total_hours": attendance.total_hours
     }
 
