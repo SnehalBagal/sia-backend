@@ -10,9 +10,9 @@ class Attendance(Base):
 
     username = Column(String(100))
 
-    login_time = Column(DateTime, nullable=True)
+    login_time = Column(DateTime(timezone=True), nullable=True)
 
-    logout_time = Column(DateTime, nullable=True)
+    logout_time = Column(DateTime(timezone=True), nullable=True)
 
     work_date = Column(Date, nullable=True)
 

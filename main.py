@@ -378,17 +378,18 @@ def login_time(
     username: str,
     db: Session = Depends(get_db)
 ):
-    india_time = datetime.now(
+    # Store the timestamp in UTC
+    utc_now = datetime.now(ZoneInfo("UTC"))
+
+    # Determine today's date in India
+    india_today = utc_now.astimezone(
         ZoneInfo("Asia/Kolkata")
-    ).replace(tzinfo=None)
+    ).date()
 
-    today = india_time.date()
-
-    # Find today's existing attendance record,
-    # whether logout has been recorded or not.
+    # Preserve the first login of the day
     existing = db.query(Attendance).filter(
         Attendance.username == username,
-        Attendance.work_date == today
+        Attendance.work_date == india_today
     ).order_by(
         Attendance.id.asc()
     ).first()
@@ -404,8 +405,8 @@ def login_time(
 
     attendance = Attendance(
         username=username,
-        login_time=india_time,
-        work_date=today
+        login_time=utc_now,
+        work_date=india_today
     )
 
     db.add(attendance)
@@ -418,7 +419,6 @@ def login_time(
         "login_time": attendance.login_time,
         "work_date": attendance.work_date
     }
-
 
 
 @app.put("/logout-time/{username}")
@@ -446,14 +446,15 @@ def logout_time(
     if not attendance:
         return {"message": "No active login found"}
 
-    utc_now = datetime.now(
-        ZoneInfo("Asia/Kolkata")
-    ).replace(tzinfo=None)
+    # Record logout in UTC
+    utc_now = datetime.now(ZoneInfo("UTC"))
+
     attendance.logout_time = utc_now
 
     if attendance.login_time:
         login_time = attendance.login_time
 
+        # Compatibility with older records without timezone
         if login_time.tzinfo is None:
             login_time = login_time.replace(
                 tzinfo=ZoneInfo("UTC")
@@ -462,18 +463,20 @@ def logout_time(
         diff = utc_now - login_time
 
         attendance.total_hours = round(
-            diff.total_seconds() / 3600,
+            max(0, diff.total_seconds()) / 3600,
             2
         )
 
     db.commit()
+    db.refresh(attendance)
 
     return {
         "message": "Attendance logout time recorded",
+        "username": attendance.username,
+        "login_time": attendance.login_time,
+        "logout_time": attendance.logout_time,
         "total_hours": attendance.total_hours
     }
-
-
 
 
 @app.get("/attendance")
