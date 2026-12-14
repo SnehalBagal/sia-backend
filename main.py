@@ -55,17 +55,7 @@ import shutil
 
 from sqlalchemy import text
 
-@app.get("/debug-database")
-def debug_database(db: Session = Depends(get_db)):
-    result = db.execute(text("""
-        SELECT
-            current_database() AS database_name,
-            current_schema() AS schema_name,
-            current_user AS database_user,
-            inet_server_addr()::text AS server_address
-    """)).mappings().first()
 
-    return dict(result)
 
 
 
@@ -93,6 +83,8 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
 
 
 def get_db():
@@ -1675,4 +1667,16 @@ def mark_file_upload_notification_seen(
 
     return {"message": "Notification marked as seen"}
 
+
+@app.get("/debug-database")
+def debug_database(db: Session = Depends(get_db)):
+    result = db.execute(text("""
+        SELECT
+            current_database() AS database_name,
+            current_schema() AS schema_name,
+            current_user AS database_user,
+            inet_server_addr()::text AS server_address
+    """)).mappings().first()
+
+    return dict(result)
 
