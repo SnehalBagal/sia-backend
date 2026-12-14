@@ -9,11 +9,33 @@ export default function Sidebar() {
 
   const [notificationCount, setNotificationCount] = useState(0);
 
-  const logout = () => {
-    localStorage.removeItem("token");
-    localStorage.removeItem("username");
-    localStorage.removeItem("role");
-    window.location.href = "/";
+  const logout = async () => {
+    const token = localStorage.getItem("token");
+    const username = localStorage.getItem("username");
+
+    try {
+      if (token && username) {
+        await axios.put(
+          `https://sia-backend-khcp.onrender.com/logout-time/${encodeURIComponent(username)}`,
+          {},
+          {
+            headers: {
+              Authorization: `Bearer ${token}`
+            }
+          }
+        );
+      }
+
+      // Clear login only after attendance logout succeeds
+      localStorage.removeItem("token");
+      localStorage.removeItem("username");
+      localStorage.removeItem("role");
+
+      window.location.href = "/";
+    } catch (err) {
+      console.error("Attendance logout failed:", err);
+      alert("Unable to record logout time. Please try again.");
+    }
   };
 
   useEffect(() => {

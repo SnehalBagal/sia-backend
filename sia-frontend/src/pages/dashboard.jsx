@@ -92,6 +92,7 @@ const fetchPopupEvents = async () => {
 const [fileNotifications, setFileNotifications] = useState([]);
 const [showFilePopup, setShowFilePopup] = useState(false);
 
+
 const fetchFileUploadNotifications = async () => {
   try {
     const token = localStorage.getItem("token");
@@ -105,14 +106,24 @@ const fetchFileUploadNotifications = async () => {
       }
     );
 
-    if (Array.isArray(res.data) && res.data.length > 0) {
-      setFileNotifications(res.data);
-      setShowFilePopup(true);
-    }
+    const notifications = Array.isArray(res.data) ? res.data : [];
+
+    setFileNotifications(notifications);
+    setShowFilePopup(notifications.length > 0);
+
   } catch (err) {
     console.log("File notification error:", err);
   }
 };
+
+useEffect(() => {
+  const interval = setInterval(() => {
+    fetchFileUploadNotifications();
+  }, 30000);
+
+  return () => clearInterval(interval);
+}, []);
+
 
 
 
@@ -162,28 +173,8 @@ const fetchFileUploadNotifications = async () => {
             ))}
 
             <button
-              onClick={async () => {
-                try {
-                  const token = localStorage.getItem("token");
-
-                  for (const item of fileNotifications) {
-                    await axios.post(
-                      `https://sia-backend-khcp.onrender.com/file-upload-notifications/${item.id}/seen`,
-                    {},
-                      {
-                        headers: {
-                          Authorization: `Bearer ${token}`
-                        }
-                      }
-                    );
-                  }
-
-                  setShowFilePopup(false);
-                  setFileNotifications([]);
-                } catch (err) {
-                  console.error("Could not mark notifications as seen:", err);
-                  alert("Unable to close notifications. Please try again.");
-                }
+              onClick={() => {
+                setShowFilePopup(false);
               }}
               style={{
                 marginTop: "20px",

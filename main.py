@@ -373,40 +373,47 @@ def create_first_admin(
 
 
 
+
 @app.post("/login-time/{username}")
 def login_time(
     username: str,
+    current_user=Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
-    # Store the timestamp in UTC
-    utc_now = datetime.now(ZoneInfo("UTC"))
+    logged_in_username = _sia_username(current_user)
+    role = _sia_role(current_user)
 
-    # Determine today's date in India
-    india_today = utc_now.astimezone(
+    if logged_in_username != username and role != "admin":
+        raise HTTPException(
+            status_code=403,
+            detail="You can only record your own login time"
+        )
+
+    india_time = datetime.now(
         ZoneInfo("Asia/Kolkata")
-    ).date()
+    ).replace(tzinfo=None)
 
-    # Preserve the first login of the day
+    today = india_time.date()
+
+    # Check whether an active login already exists today
     existing = db.query(Attendance).filter(
         Attendance.username == username,
-        Attendance.work_date == india_today
+        Attendance.work_date == today,
+        Attendance.logout_time.is_(None)
     ).order_by(
-        Attendance.id.asc()
+        Attendance.id.desc()
     ).first()
 
     if existing:
         return {
-            "message": "First login already recorded for today",
-            "username": existing.username,
-            "login_time": existing.login_time,
-            "logout_time": existing.logout_time,
-            "work_date": existing.work_date
+            "message": "Already logged in",
+            "login_time": existing.login_time
         }
 
     attendance = Attendance(
         username=username,
-        login_time=utc_now,
-        work_date=india_today
+        login_time=india_time,
+        work_date=today
     )
 
     db.add(attendance)
@@ -419,6 +426,7 @@ def login_time(
         "login_time": attendance.login_time,
         "work_date": attendance.work_date
     }
+
 
 
 @app.put("/logout-time/{username}")
