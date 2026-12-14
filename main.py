@@ -376,6 +376,7 @@ def create_first_admin(
 
 
 
+
 @app.post("/login-time/{username}")
 def login_time(
     username: str,
@@ -391,14 +392,12 @@ def login_time(
             detail="You can only record your own login time"
         )
 
-    india_now = datetime.now(
-        ZoneInfo("Asia/Kolkata")
-    )
+    # Current UTC time and Indian work date
+    utc_now = datetime.now(ZoneInfo("UTC"))
+    today = datetime.now(ZoneInfo("Asia/Kolkata")).date()
 
-    today = india_now.date()
-
-    # Check ALL attendance records for this employee today.
-    # Do not create another record if one already exists.
+    # Find ANY attendance record for this employee today.
+    # Do not check logout_time here.
     existing = db.query(Attendance).filter(
         Attendance.username == username,
         Attendance.work_date == today
@@ -406,19 +405,19 @@ def login_time(
         Attendance.id.asc()
     ).first()
 
+    # Keep the original first login time unchanged.
     if existing:
         return {
-            "message": "Today's first login already recorded",
+            "message": "First login already recorded for today",
             "username": existing.username,
             "login_time": existing.login_time,
             "logout_time": existing.logout_time,
             "work_date": existing.work_date
         }
 
-    # Create only the first attendance record of the day.
     attendance = Attendance(
         username=username,
-        login_time=india_now.replace(tzinfo=None),
+        login_time=utc_now,
         work_date=today
     )
 
@@ -430,8 +429,10 @@ def login_time(
         "message": "Login time recorded",
         "username": attendance.username,
         "login_time": attendance.login_time,
+        "logout_time": attendance.logout_time,
         "work_date": attendance.work_date
     }
+
 
 
 
