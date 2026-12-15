@@ -1287,38 +1287,66 @@ def get_expenses(
 @app.delete("/expenses/{expense_id}")
 def delete_expense(
     expense_id: int,
+    current_user=Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
+    role = (_sia_role(current_user) or "").lower()
+
+    if role != "admin":
+        raise HTTPException(
+            status_code=403,
+            detail="Only admin can delete expenses"
+        )
 
     expense = db.query(Expense).filter(
         Expense.id == expense_id
     ).first()
 
     if not expense:
-        return {"message": "Expense not found"}
+        raise HTTPException(
+            status_code=404,
+            detail="Expense not found"
+        )
 
     db.delete(expense)
     db.commit()
 
     return {
         "message": "Expense deleted successfully"
-    }    
+    }   
 
 @app.put("/expenses/{expense_id}/status")
 def update_expense_status(
     expense_id: int,
     status: str,
+    current_user=Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
+    role = _sia_role(current_user)
+
+    if role != "admin":
+        raise HTTPException(
+            status_code=403,
+            detail="Only admin can update expense status"
+        )
+
+    if status not in ["Approved", "Rejected"]:
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid expense status"
+        )
+
     expense = db.query(Expense).filter(
         Expense.id == expense_id
     ).first()
 
     if not expense:
-        return {"message": "Expense not found"}
+        raise HTTPException(
+            status_code=404,
+            detail="Expense not found"
+        )
 
     expense.status = status
-
     db.commit()
 
     return {"message": "Status updated"}   
