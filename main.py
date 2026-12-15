@@ -1015,6 +1015,43 @@ def update_leave_status(
 
     return {"message": "Leave status updated"}      
 
+
+@app.delete("/leave/{leave_id}")
+def delete_leave(
+    leave_id: int,
+    current_user=Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    role = _sia_role(current_user)
+
+    if str(role).lower() != "admin":
+        raise HTTPException(
+            status_code=403,
+            detail="Only admin can delete leave records"
+        )
+
+    leave = db.query(LeaveRequest).filter(
+        LeaveRequest.id == leave_id
+    ).first()
+
+    if not leave:
+        raise HTTPException(
+            status_code=404,
+            detail="Leave record not found"
+        )
+
+    db.delete(leave)
+    db.commit()
+
+    return {
+        "message": "Leave record deleted successfully",
+        "leave_id": leave_id
+    }
+
+
+
+
+
 @app.delete("/tasks/{task_id}")
 def delete_task(
     task_id: int,
